@@ -1,5 +1,25 @@
 [
   {
+    "matchDate": "22/11/2026",
+    "opponent": "松戸ダイヤモンド",
+    "dataFile": "2026-11-22_松戸ダイヤモンド.json"
+  },
+  {
+    "matchDate": "22/11/2026",
+    "opponent": "順天堂大学",
+    "dataFile": "2026-11-22_順天堂大学.json"
+  },
+  {
+    "matchDate": "21/11/2026",
+    "opponent": "都留文科大学",
+    "dataFile": "2026-11-21_都留文科大学.json"
+  },
+  {
+    "matchDate": "21/11/2026",
+    "opponent": "中央学院大学",
+    "dataFile": "2026-11-21_中央学院大学.json"
+  },
+  {
     "matchDate": "14/11/2026",
     "opponent": "敬愛大学",
     "dataFile": "2026-11-14_敬愛大学.json"
