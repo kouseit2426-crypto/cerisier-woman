@@ -630,6 +630,7 @@
           </p>
           <div class="player-grid" id="scoreProgressionSetButtons"></div>
           <div id="scoreProgressionChartArea" style="margin-top:16px"></div>
+          <div id="scoreProgressionRunTable"></div>
         </div>
       </div>
     </div>
@@ -2971,8 +2972,110 @@ function escapeHtml(str) {
   }[ch]));
 }
 
-function scoreChartSvg(points, title, ownLabel, opponentLabel) {
-  const W = 640, H = 240;
+// ==================== ランニングスコアの吹き出し・連続得点失点の表（2026-12-03追加） ====================
+const RUN_CHART_MIN_LEN = 3;
+function runCauseTally(seg) {
+  const c = {};
+  const add = k => { c[k] = (c[k] || 0) + 1; };
+  seg.forEach(k => {
+    if (k.key === 'ownErr') add(`${k.sub}ミス`);
+    else if (k.key === 'oppAttack') add('相手のスパイク');
+    else if (k.key === 'oppServe') add('相手サーブ');
+    else if (k.key === 'oppBlock') add('被ブロック');
+    else if (k.key === 'serve') add('サーブ得点');
+    else if (k.key === 'attack') add('スパイク決定');
+    else if (k.key === 'block') add('ブロック得点');
+    else if (k.key === 'oppErr') add(`相手の${k.sub}ミス`);
+  });
+  return Object.keys(c).map(k => [k, c[k]]).sort((a, b) => b[1] - a[1]);
+}
+function runCauseShort(seg, maxKinds) {
+  const t = runCauseTally(seg);
+  const shown = t.slice(0, maxKinds).map(([k, n]) => (n > 1 ? `${k}${n}本` : k)).join('・');
+  return shown + (t.length > maxKinds ? 'など' : '');
+}
+function runsForChart(points, setNumber) {
+  let runs = computeRunDetails({ bySet: [{ setNumber, points }] }, RUN_CHART_MIN_LEN);
+  if (runs.length > 5) runs = runs.filter(r => r.len >= RUN_CHART_MIN_LEN + 1);
+  return runs.slice(0, 6);
+}
+// 吹き出しを入れた得点推移の補助SVG（帯＋吹き出し）。scoreChartSvgから呼ぶ
+function runCalloutsSvg(runs, ctx) {
+  const { xAt, yAt, W, H, padL, padR, padT, padB, points } = ctx;
+  let bands = '', boxes = '';
+  const items = runs.map(r => {
+    const own = r.team === 'own';
+    const x1 = xAt(r.from), x2 = xAt(r.to);
+    const mid = (x1 + x2) / 2;
+    const score = own ? r.endOwn : r.startOwn;
+    const l1 = own ? `${r.len}連続得点（${r.startOwn}→${r.endOwn}点）` : `${r.startOwn}点で止まり${r.len}連続失点`;
+    const l2 = runCauseShort(r.seg, 2);
+    const w = Math.max(l1.length, l2.length) * 11 + 16;
+    // 吹き出しの先は、連続失点でも連続得点でも自チームの線（失点中は横ばい、得点中は右上がり）に付ける
+    const lineVal = points[Math.floor((r.from + r.to) / 2)].own;
+    return { r, own, x1, x2, mid, l1, l2, w, h: 38, lineY: yAt(lineVal), top: (mid - padL) / (W - padL - padR) <= 0.55 };
+  });
+  const rows = { top: [], bottom: [] };
+  items.sort((a, b) => a.mid - b.mid).forEach(it => {
+    const side = it.top ? 'top' : 'bottom';
+    it.x = Math.min(Math.max(it.mid - it.w / 2, padL + 2), W - padR - it.w - 2);
+    let row = 0;
+    while ((rows[side][row] || []).some(o => it.x < o.x + o.w + 6 && it.x + it.w + 6 > o.x)) row += 1;
+    (rows[side][row] = rows[side][row] || []).push(it);
+    it.row = row;
+    it.y = side === 'top' ? padT + 4 + row * (it.h + 6) : H - padB - 4 - it.h - row * (it.h + 6);
+  });
+  items.forEach(it => {
+    const col = it.own ? 'var(--series-blue)' : 'var(--series-orange)';
+    bands += `<rect x="${it.x1.toFixed(1)}" y="${padT}" width="${Math.max(it.x2 - it.x1, 4).toFixed(1)}" height="${H - padT - padB}" `
+           + `fill="${col}" fill-opacity="0.13"/>`;
+    const bx = it.x + it.w / 2;
+    const by = it.top ? it.y + it.h : it.y;
+    boxes += `<path d="M${bx.toFixed(1)},${by.toFixed(1)} Q${((bx + it.mid) / 2).toFixed(1)},${((by + it.lineY) / 2).toFixed(1)} ${it.mid.toFixed(1)},${it.lineY.toFixed(1)}" `
+           + `fill="none" stroke="${col}" stroke-width="1.2"/>`
+           + `<circle cx="${it.mid.toFixed(1)}" cy="${it.lineY.toFixed(1)}" r="3.5" fill="${col}"/>`
+           + `<rect x="${it.x.toFixed(1)}" y="${it.y.toFixed(1)}" width="${it.w}" height="${it.h}" rx="6" `
+           + `fill="var(--surface-1)" stroke="${col}" stroke-width="1.2"/>`
+           + `<text x="${(it.x + it.w / 2).toFixed(1)}" y="${(it.y + 15).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-primary)">${escapeHtml(it.l1)}</text>`
+           + `<text x="${(it.x + it.w / 2).toFixed(1)}" y="${(it.y + 30).toFixed(1)}" text-anchor="middle" font-size="11" fill="var(--text-secondary)">${escapeHtml(it.l2)}</text>`;
+  });
+  return { bands, boxes };
+}
+// 試合全体の連続失点／連続得点の表（きっかけ付き）
+function runTableHtml(scoreProgression) {
+  const all = computeRunDetails(scoreProgression, RUN_CHART_MIN_LEN);
+  const block = (team, title, causeHead, noText) => {
+    const rs = all.filter(r => r.team === team);
+    let html = `<h4 class="fb-title" style="margin:18px 0 6px">${title}</h4>`;
+    if (!rs.length) return html + `<p class="hint">${noText}</p>`;
+    html += '<div style="overflow-x:auto"><table class="rotation-table"><thead><tr>'
+          + `<th>セット</th><th>スコア</th><th>${team === 'own' ? '得点' : '失点'}</th><th style="text-align:left">${causeHead}</th></tr></thead><tbody>`;
+    rs.forEach(r => {
+      html += `<tr><td>第${r.setNumber}</td><td>${r.startOwn}-${r.startOpp}</td>`
+            + `<td><strong>${r.len}連続</strong></td><td style="text-align:left">${escapeHtml(runCauseShort(r.seg, 2))}</td></tr>`;
+    });
+    html += '</tbody></table></div>';
+    const tally = {};
+    rs.forEach(r => runCauseTally(r.seg).forEach(([k, n]) => { tally[k] = (tally[k] || 0) + n; }));
+    const top = Object.keys(tally).sort((a, b) => tally[b] - tally[a])[0];
+    const bySet = {};
+    rs.forEach(r => { bySet[r.setNumber] = (bySet[r.setNumber] || 0) + 1; });
+    const setNums = Object.keys(bySet).map(Number).sort((a, b) => bySet[b] - bySet[a] || a - b);
+    let line = `${RUN_CHART_MIN_LEN}連続以上の${team === 'own' ? '得点' : '失点'}は<strong>${rs.length}回</strong>。`;
+    if (rs.length >= 3 && bySet[setNums[0]] >= Math.ceil(rs.length / 2) && Object.keys(bySet).length > 1) {
+      line += `第${setNums[0]}セットに${bySet[setNums[0]]}回が集中。`;
+    }
+    if (top) line += `<br>きっかけに多いのは <strong>${escapeHtml(top)}（${tally[top]}本）</strong>`;
+    html += `<p style="margin:10px 0 2px;font-size:14px;line-height:1.7">${line}</p>`;
+    return html;
+  };
+  return block('opponent', '連続失点した場面（試合全体）', 'きっかけ', `${RUN_CHART_MIN_LEN}連続以上の失点はありませんでした。`)
+       + block('own', '連続得点した場面（試合全体）', '決め手', `${RUN_CHART_MIN_LEN}連続以上の得点はありませんでした。`)
+       + '<p class="hint" style="margin-top:8px">スコアは「自チーム-相手」で、連続が始まる直前のものです。</p>';
+}
+
+function scoreChartSvg(points, title, ownLabel, opponentLabel, runs) {
+  const W = 640, H = 300;
   const padL = 32, padR = 34, padT = 14, padB = 14;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
@@ -3018,12 +3121,15 @@ function scoreChartSvg(points, title, ownLabel, opponentLabel) {
          + `fill="var(--text-primary)">${val}</text>`;
   }
 
+  const callouts = (runs && runs.length)
+    ? runCalloutsSvg(runs, { xAt, yAt, W, H, padL, padR, padT, padB, points }) : { bands: '', boxes: '' };
   return `<div class="score-chart">`
        + `<div class="score-chart-title">${title}</div>`
        + `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">`
-       + gridSvg
+       + callouts.bands + gridSvg
        + polylineAndDots('own', 'var(--series-blue)') + polylineAndDots('opponent', 'var(--series-orange)')
        + endMark(ownLy, last.own, 'var(--series-blue)') + endMark(oppLy, last.opponent, 'var(--series-orange)')
+       + callouts.boxes
        + `</svg>`
        + `<div class="score-chart-legend">`
        + `<span class="legend-item"><span class="legend-swatch" style="background:var(--series-blue)"></span>`
@@ -3092,7 +3198,7 @@ function selectScoreProgressionSet(s, chipEl) {
   document.querySelectorAll('#scoreProgressionSetButtons .player-chip').forEach(c => c.classList.remove('selected'));
   chipEl.classList.add('selected');
   document.getElementById('scoreProgressionChartArea').innerHTML =
-    scoreChartSvg(s.points, `第${s.setNumber}セット`, DATA.teamLabel, DATA.opponent);
+    scoreChartSvg(s.points, `第${s.setNumber}セット`, DATA.teamLabel, DATA.opponent, runsForChart(s.points, s.setNumber));
 }
 
 function showScoreProgressionCharts() {
@@ -3110,10 +3216,11 @@ function showScoreProgressionCharts() {
   });
   if (DATA.scoreProgression.bySet.length) {
     const first = DATA.scoreProgression.bySet[0];
-    chartEl.innerHTML = scoreChartSvg(first.points, `第${first.setNumber}セット`, DATA.teamLabel, DATA.opponent);
+    chartEl.innerHTML = scoreChartSvg(first.points, `第${first.setNumber}セット`, DATA.teamLabel, DATA.opponent, runsForChart(first.points, first.setNumber));
   } else {
     chartEl.innerHTML = '';
   }
+  document.getElementById('scoreProgressionRunTable').innerHTML = runTableHtml(DATA.scoreProgression);
 }
 
 // 試合を2つ以上選んでいるとき：選んだ全試合・全セットをボタンで並べて、どれでも選べるようにする
@@ -3122,7 +3229,8 @@ function selectScoreProgressionCombinedItem(item, chipEl) {
   document.querySelectorAll('#scoreProgressionSetButtons .player-chip').forEach(c => c.classList.remove('selected'));
   chipEl.classList.add('selected');
   document.getElementById('scoreProgressionChartArea').innerHTML =
-    scoreChartSvg(item.points, item.setLabel, item.teamLabel, item.opponent);
+    scoreChartSvg(item.points, item.setLabel, item.teamLabel, item.opponent, runsForChart(item.points, item.setNumber));
+  document.getElementById('scoreProgressionRunTable').innerHTML = runTableHtml(item.sp);
 }
 
 function showScoreProgressionChartsCombined(entries, dataList) {
@@ -3135,6 +3243,8 @@ function showScoreProgressionChartsCombined(entries, dataList) {
       items.push({
         label: `${d.opponent}（${formatMatchDate(d.matchDate)}）${s.setNumber}セット目${setFinalScoreText(s) ? '　' + setFinalScoreText(s) : ''}`,
         points: s.points,
+        setNumber: s.setNumber,
+        sp: d.scoreProgression,
         setLabel: `${d.opponent} 第${s.setNumber}セット`,
         teamLabel: d.teamLabel,
         opponent: d.opponent,
@@ -3150,9 +3260,11 @@ function showScoreProgressionChartsCombined(entries, dataList) {
     btnEl.appendChild(chip);
   });
   if (items.length) {
-    chartEl.innerHTML = scoreChartSvg(items[0].points, items[0].setLabel, items[0].teamLabel, items[0].opponent);
+    chartEl.innerHTML = scoreChartSvg(items[0].points, items[0].setLabel, items[0].teamLabel, items[0].opponent, runsForChart(items[0].points, items[0].setNumber));
+    document.getElementById('scoreProgressionRunTable').innerHTML = runTableHtml(items[0].sp);
   } else {
     chartEl.innerHTML = '';
+    document.getElementById('scoreProgressionRunTable').innerHTML = '';
   }
 }
 
@@ -3278,6 +3390,138 @@ function formatRunPlayers(numbers) {
     .join('、');
 }
 
+// ==================== 連続得点・連続失点の中身（2026-12-03追加） ====================
+// 4点以上の連続得点／連続失点を拾い出し、その1点ずつが「何で決まったか」を数えて、
+// 理由を一言で添える。得点の記録（scoreProgression）だけで計算するので、過去の試合でも出る。
+const RUN_DETAIL_MIN_LEN = 4;
+const RUN_SKILL_LABEL = { S: 'サーブ', A: 'スパイク', R: 'レシーブ', B: 'ブロック' };
+function runPointKind(p) {
+  const sk = p.skill || '';
+  if (p.scoringTeam === 'own') {
+    if (p.byError) return { key: 'oppErr', sub: RUN_SKILL_LABEL[sk] || 'つなぎ' };
+    if (sk === 'S') return { key: 'serve', num: p.scorerNumber };
+    if (sk === 'A') return { key: 'attack', num: p.scorerNumber };
+    if (sk === 'B') return { key: 'block', num: p.scorerNumber };
+    return { key: 'other' };
+  }
+  if (p.byError) return { key: 'ownErr', sub: RUN_SKILL_LABEL[sk] || 'つなぎ', num: p.scorerNumber };
+  if (sk === 'A') return { key: 'oppAttack', num: p.opponentScorerNumber };
+  if (sk === 'S') return { key: 'oppServe', num: p.opponentScorerNumber };
+  if (sk === 'B') return { key: 'oppBlock', num: p.opponentScorerNumber };
+  return { key: 'other' };
+}
+function computeRunDetails(scoreProgression, minLen) {
+  const out = [];
+  (scoreProgression.bySet || []).forEach(s => {
+    const pts = s.points || [];
+    let i = 1;
+    while (i < pts.length) {
+      const team = pts[i].scoringTeam;
+      let j = i;
+      while (j + 1 < pts.length && pts[j + 1].scoringTeam === team) j += 1;
+      const len = j - i + 1;
+      if ((team === 'own' || team === 'opponent') && len >= minLen) {
+        const seg = pts.slice(i, j + 1).map(runPointKind);
+        out.push({
+          setNumber: s.setNumber, team, len,
+          startOwn: pts[i - 1].own, startOpp: pts[i - 1].opponent,
+          endOwn: pts[j].own, endOpp: pts[j].opponent, seg,
+          from: i - 1, to: j,
+        });
+      }
+      i = j + 1;
+    }
+  });
+  return out;
+}
+function runCountBy(seg, key, field) {
+  const c = {};
+  seg.filter(k => k.key === key).forEach(k => {
+    const f = field === 'num' ? k.num : k.sub;
+    if (f !== null && f !== undefined) c[f] = (c[f] || 0) + 1;
+  });
+  return c;
+}
+function runCountText(c, isNum) {
+  return Object.keys(c).sort((a, b) => c[b] - c[a]).map(k => {
+    const label = isNum ? (ROSTER[k] ? ROSTER[k].split(' ')[0] : '#' + k) : k;
+    return c[k] > 1 ? `${label}${c[k]}本` : label;
+  }).join('・');
+}
+function runDetailText(r) {
+  const n = r.len, seg = r.seg;
+  const cnt = key => seg.filter(k => k.key === key).length;
+  const half = Math.ceil(n * 0.5), most = Math.ceil(n * 0.6);
+  const parts = [], why = [];
+  if (r.team === 'own') {
+    const serve = cnt('serve'), attack = cnt('attack'), block = cnt('block'), oppErr = cnt('oppErr');
+    if (serve) parts.push(`サーブ得点${serve}本`);
+    if (attack) {
+      const who = runCountText(runCountBy(seg, 'attack', 'num'), true);
+      parts.push(`スパイク決定${attack}本${who ? '（' + who + '）' : ''}`);
+    }
+    if (block) parts.push(`ブロック得点${block}本`);
+    if (oppErr) {
+      const sub = runCountText(runCountBy(seg, 'oppErr', 'sub'), false);
+      parts.push(`相手のミス${oppErr}本（${sub}）`);
+    }
+    if (serve + block >= 2 && (serve + block) / n >= 0.3) {
+      const lab = serve && block ? 'サーブ・ブロック' : (serve ? 'サーブ' : 'ブロック');
+      why.push(`${lab}で相手を崩して流れをつかんだ`);
+    }
+    if (attack >= most) why.push('スパイクが決まり続けた');
+    if (oppErr >= half) why.push('相手のミスが続いた');
+    if (!why.length) {
+      const top = [['スパイク決定', attack], ['サーブ得点', serve], ['ブロック得点', block], ['相手のミス', oppErr]].sort((a, b) => b[1] - a[1])[0];
+      why.push(`得点の取り方は分かれていて、${top[0]}が中心（${top[1]}/${n}点）だった`);
+    }
+  } else {
+    const oppAttack = cnt('oppAttack'), oppServe = cnt('oppServe'), oppBlock = cnt('oppBlock'), ownErr = cnt('ownErr');
+    if (oppAttack) {
+      const nums = {};
+      seg.filter(k => k.key === 'oppAttack' && k.num != null).forEach(k => { nums[k.num] = (nums[k.num] || 0) + 1; });
+      const top = Object.keys(nums).sort((a, b) => nums[b] - nums[a]).filter(k => nums[k] >= 2).map(k => `相手#${k}が${nums[k]}本`).join('・');
+      parts.push(`相手に決められた${oppAttack}本${top ? '（' + top + '）' : ''}`);
+    }
+    if (oppServe) parts.push(`相手のサーブ得点${oppServe}本`);
+    if (oppBlock) parts.push(`ブロックされた${oppBlock}本`);
+    if (ownErr) {
+      const sub = runCountText(runCountBy(seg, 'ownErr', 'sub'), false);
+      parts.push(`自分たちのミス${ownErr}本（${sub}）`);
+    }
+    if (ownErr >= half) why.push('自分たちのミスが続いて、相手に点を渡した');
+    if (oppAttack >= most) why.push('相手のスパイクを止められなかった');
+    if (oppServe + oppBlock >= 2) {
+      const lab = oppServe && oppBlock ? 'サーブ・ブロック' : (oppServe ? 'サーブ' : 'ブロック');
+      why.push(`相手の${lab}が効いた`);
+    }
+    if (!why.length) {
+      const top = [['相手に決められた', oppAttack], ['相手のサーブ得点', oppServe], ['ブロックされた', oppBlock], ['自分たちのミス', ownErr]].sort((a, b) => b[1] - a[1])[0];
+      why.push(`失点の形は分かれていて、${top[0]}が中心（${top[1]}/${n}点）だった`);
+    }
+  }
+  return { parts: parts.join('／'), why: why.join('。') + '。' };
+}
+function runDetailsHtml(scoreProgression) {
+  const runs = computeRunDetails(scoreProgression, RUN_DETAIL_MIN_LEN);
+  let html = `<h4 class="fb-title" style="margin:18px 0 6px">${RUN_DETAIL_MIN_LEN}点以上の連続得点・連続失点の中身</h4>`;
+  if (!runs.length) {
+    return html + `<p class="hint">この試合には${RUN_DETAIL_MIN_LEN}点以上の連続得点・連続失点はありませんでした。</p>`;
+  }
+  html += '<ul class="fb-list" style="list-style:none;padding-left:0">';
+  runs.forEach(r => {
+    const t = runDetailText(r);
+    const tag = r.team === 'own'
+      ? '<span class="fb-tag good">連続得点</span>' : '<span class="fb-tag issue">連続失点</span>';
+    html += `<li style="margin-bottom:12px">${tag} `
+      + `<strong>第${r.setNumber}セット ${r.startOwn}-${r.startOpp} → ${r.endOwn}-${r.endOpp}（${r.len}連続）</strong>`
+      + `<br><span class="fb-sub" style="font-size:13px">${escapeHtml(t.parts)}</span>`
+      + `<br><span style="font-size:14px">${escapeHtml(t.why)}</span></li>`;
+  });
+  html += '</ul>';
+  return html;
+}
+
 function runHighlightsHtml(scoreProgression) {
   const { perSet, overallBestOwn, overallBestOpp } = computeRunHighlights(scoreProgression);
   if (!perSet.length) return '<p class="hint">データがありません。</p>';
@@ -3308,6 +3552,7 @@ function runHighlightsHtml(scoreProgression) {
       + `<td>${s.bestOppRun}点${oppP ? `<br><span class="hint" style="font-size:11px">${escapeHtml(oppP)}</span>` : ''}</td></tr>`;
   });
   html += '</tbody></table></div>';
+  html += runDetailsHtml(scoreProgression);
   return html;
 }
 
