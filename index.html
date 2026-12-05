@@ -724,20 +724,6 @@
       </div>
     </div>
 
-    <div class="card collapsible closed" id="oppHeatmapCard">
-      <button type="button" class="collapsible-header" onclick="toggleCollapsible(this)">
-        <h3 class="section-label" id="oppHeatmapLabel" style="margin-top:0">相手に決められたコース（ヒートマップ）</h3>
-        <span class="collapse-arrow">▾</span>
-      </button>
-      <div class="collapsible-body">
-        <p class="hint" style="margin-top:-6px">
-          相手のスパイクが決まったときの、自分たちのコート上の着地ゾーン（1〜9）と、ゾーンの中の位置（A〜D）です。
-          色が濃いほど多く決められています。ゾーンが入力されている決定だけを数えています。
-        </p>
-        <div id="oppHeatmapBody"></div>
-      </div>
-    </div>
-
     <div class="card collapsible closed" id="rotationCard">
       <button type="button" class="collapsible-header" onclick="toggleCollapsible(this)">
         <h3 class="section-label" id="rotationCardLabel" style="margin-top:0">ローテーション別 攻撃タイプ分布（チーム全体）</h3>
@@ -4409,7 +4395,6 @@ function showSingleMatch(data, entries, dataList) {
   renderTeamOverviewFor(combined ? dataList : [DATA], combined ? entries.length : 1);
   renderTeamReview(combined ? dataList : [DATA], combined ? entries.length : 1);
   renderChanceBalls(combined ? dataList : [DATA], combined ? entries.length : 1);
-  renderOppHeatmap(combined ? dataList : [DATA], combined ? entries.length : 1);
   if (combined) {
     document.getElementById('startingLineupSetButtons').innerHTML = '';
     document.getElementById('startingLineupBody').innerHTML =
